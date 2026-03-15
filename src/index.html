@@ -43,7 +43,7 @@
 
 		header {
 			text-align: center;
-			margin-bottom: 40px;
+			margin-bottom: 25px;
 		}
 
 		h1 {
@@ -66,8 +66,8 @@
 			backdrop-filter: blur(12px);
 			border: 1px solid var(--border-color);
 			border-radius: 20px;
-			padding: 30px;
-			margin-bottom: 24px;
+			padding: 25px;
+			margin-bottom: 20px;
 			box-shadow: 0 10px 40px rgba(0, 0, 0, 0.4);
 		}
 
@@ -107,7 +107,7 @@
 			color: var(--text-main);
 		}
 
-		textarea, input, select {
+		textarea, input, select, #generatedText {
 			width: 100%;
 			padding: 12px 16px;
 			border-radius: 12px;
@@ -118,7 +118,7 @@
 			transition: all 0.2s ease;
 		}
 
-		textarea:focus, input:focus, select:focus {
+		textarea:focus, input:focus, select:focus, #generatedText:focus {
 			border-color: var(--accent-primary);
 			outline: none;
 			box-shadow: 0 0 0 3px rgba(88, 166, 255, 0.2);
@@ -133,7 +133,6 @@
 			flex-direction: row;
 			align-items: center;
 			gap: 10px;
-			cursor: pointer;
 			padding: 10px 0;
 		}
 
@@ -185,6 +184,31 @@
 			font-family: 'Fira Code', monospace;
 			font-size: 0.9rem;
 			background: #010409;
+
+			height: 200px;
+			overflow-y: scroll;
+		}
+
+		.probs {
+			display: none;
+			position: absolute;
+		}
+
+		#generatedText span {
+			position: relative;
+		}
+
+		span:hover .probs {
+			display: inline-block;
+			background: var(--card-bg);
+			color: var(--text-main);
+			padding: 0 20px;
+			width: 200px;
+			z-index: 1000;
+		}
+
+		.probs .selected {
+			color: #ff7b72;
 		}
 
 		.copy-btn {
@@ -253,7 +277,8 @@
 
 		<div class="input-group">
 			<label for="prompt">提示词 (Prompt)</label>
-			<textarea id="prompt" placeholder="在此输入给模型的指令...">写一个一两千字的故事，不要换行。</textarea>
+			<textarea id="prompt" placeholder="在此输入给模型的指令...
+这段话必须提取方已知">写一个一两千字的故事，不要换行。</textarea>
 		</div>
 
 		<div class="grid-layout">
@@ -264,22 +289,20 @@
 
 			<div class="input-group">
 				<label for="password">密码 (Password)</label>
-				<input type="password" id="password" placeholder="可选加密密钥" />
+				<input type="password" id="password" placeholder="可选, 需用相同的密码提取" />
 			</div>
 
 			<div class="input-group">
-				<label for="min_p">信息密度 (Min-P)</label>
+				<label for="min_p" title="BPT: Bit per Token; 每个Token可以承载的信息量，以Bit为单位
+PPL: Perplexity; 困惑度，越低(最小为1)表示模型对生成的文本'预测的越好'
+    例如5代表平均且假设候选概率均匀分布的情况下，模型平均对每个词能想到5个候选" onclick="alert(this.title)">信息密度 点我看解释 (Min-P)</label>
 				<select id="min_p">
-					<option value="0.2">0.2000 (~ 1 Bits Per Token)</option>
-					<option value="0.05">0.0500 (~ 2 Bits Per Token)</option>
-					<option value="0.01" selected>0.0100 (~ 3 Bits Per Token)</option>
-					<option value="0.0001">0.0001 (~ 4 Bits Per Token)</option>
+					<option value="0.5">0.5000 (~ 0.5 BPT, PPL +0.01) 质量最高</option>
+					<option value="0.2">0.2000 (~ 1 BPT, PPL +0.5) 质量较高</option>
+					<option value="0.05">0.0500 (~ 2 BPT, PPL +5) 质量尚可</option>
+					<option value="0.01" selected>0.0100 (~ 3 BPT, PPL +10) 质量一般</option>
+					<option value="0.0001">0.0001 (~ 4 BPT, PPL +20) 质量较差</option>
 				</select>
-			</div>
-
-			<div class="input-group">
-				<label for="maxLength">最大生成长度 (Max Tokens)</label>
-				<input type="number" id="maxLength" value="1024" />
 			</div>
 
 			<div class="input-group">
@@ -287,6 +310,14 @@
 				<div class="checkbox-group">
 					<input type="checkbox" id="earlyStop" checked />
 					<label for="earlyStop">在嵌入完载荷后直接停止</label>
+				</div>
+			</div>
+
+			<div class="input-group">
+				<label>可视化</label>
+				<div class="checkbox-group">
+					<input type="checkbox" id="debug" />
+					<label for="debug">显示每个词的候选和困惑度</label>
 				</div>
 			</div>
 		</div>
@@ -301,15 +332,16 @@
 	<div class="card">
 		<div class="card-header"><i class="fas fa-terminal"></i> 生成结果</div>
 		<div class="output-area">
-			<textarea id="generatedText" placeholder="生成结果将显示在这里...
-注意：使用提取功能时，请在该文本框中粘贴内容"></textarea>
+			<div contenteditable="plaintext-only" id="generatedText">生成结果将显示在这里...
+注意：使用提取功能时，请在该文本框中粘贴内容</div>
 			<button class="copy-btn" onclick="copyResult()"><i class="fas fa-copy"></i> <span id="copyText">复制</span></button>
 		</div>
 
 		<div class="status-bar">
-			<div id="statusDot" class="status-dot budy"></div>
+			<div id="statusDot" class="status-dot busy"></div>
 			<span id="statusText">加载中</span>
-			<div class="token-info">Processed: <span id="tokenCount">0</span> tokens</div>
+
+			<div class="token-info">PPL: <span id="ppl">0.0000</span>, 已生成 <span id="tokenCount">0</span> tokens</div>
 		</div>
 	</div>
 
@@ -371,7 +403,6 @@
 	const watermark = $('watermark');
 	const password = $('password');
 
-	const maxLength = $('maxLength');
 	const min_p = $('min_p');
 	const earlyStop = $('earlyStop');
 
@@ -380,13 +411,17 @@
 	const statusText = $('statusText');
 	const tokenCount = $('tokenCount');
 	const copyText = $('copyText');
+	const ppl = $('ppl');
+	const debug = $('debug');
+
 	const endpoint = "/api/";
 
 	let generating = false;
+	let max_length = 1024;
 
 	function updateStatus(type, msg) {
 		statusDot.className = 'status-dot ' + (type === 'running' ? 'busy' : (type === 'ready' ? 'active' : 'error'));
-		statusText.textContent = msg;
+		statusText.innerHTML = msg;
 	}
 
 	function toggleControls(isBusy) {
@@ -396,20 +431,20 @@
 	}
 
 	async function copyResult() {
-		await navigator.clipboard.writeText(generatedText.value);
+		await navigator.clipboard.writeText(generatedText.innerText);
 		copyText.textContent = "已复制";
 		setTimeout(() => {
 			copyText.textContent = "复制";
 		}, 1000);
 	}
 
-	async function handleTask(api, inputField, outputField) {
+	async function handleTask(api, input, outputField) {
 		if (generating) return;
 
 		updateStatus('running', '正在生成中');
 		toggleControls(true);
 		tokenCount.textContent = '0';
-		outputField.value = '';
+		outputField.value = outputField.innerHTML = '';
 		outputField.disabled = true;
 
 		try {
@@ -417,30 +452,58 @@
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
+					//system_prompt: "你是一个奶龙",
 					prompt: prompt.value,
-					input: inputField.value,
+					input: input,
 					password: password.value,
-					max_length: maxLength.valueAsNumber,
+					max_length: max_length,
 					min_p: parseFloat(min_p.value),
 					early_stop: earlyStop.checked,
+					debug: debug.checked,
 					//ban_crlf: false,
-					//iv_size: 1
+					//iv_size: 1,
 				})
 			});
 
 			if (!response.ok) throw new Error('网络请求异常');
 
+			let has_merges = false;
+			let bits = 0, tokens = 0;
 			const callback = data => {
 				if (data.text) {
-					outputField.value += data.text;
+					let text = data.text;
+					if (data.color) {
+						text = `<span style="color: #${data.color}">`+text;
+						if (data.candidates) {
+							text += `<ol class="probs">`;
+							let limit = 20, found = false;
+							for(const key in data.candidates) {
+								const chosen = key === data.text;
+								text += `<li${chosen?" class='selected'":""}>`+key+": "+(data.candidates[key]*100).toFixed(3)+"%</li>";
+
+								found |= chosen;
+								if (--limit < 0 && found) break;
+							}
+							text += "</ol>";
+						}
+						text += "</span>";
+					}
+					if (outputField.tagName === "DIV") outputField.insertAdjacentHTML("beforeend", text);
+					else outputField.value += text;
+
 					outputField.scrollTop = outputField.scrollHeight;
 				}
-				if (data.completion_tokens) {
-					tokenCount.textContent = data.completion_tokens;
-				}
+				if (data.ppl) ppl.textContent = data.ppl.toFixed(4);
+				if (data.merges) has_merges = true;
+				if (data.completion_tokens) tokenCount.textContent = tokens = data.completion_tokens;
+				if (data.bits) bits = data.bits;
 
 				if (data.stop_reason) {
-					updateStatus(data.stop_reason.startsWith('done') ? 'ready' : 'error', data.stop_reason);
+					data.stop_reason += `; ${(bits / tokens).toFixed(3)} BPT`;
+					if (has_merges) {
+						data.stop_reason += " <b style='color: red'>警告：选择了Merges Token，请测试能否成功提取</b>";
+					}
+					updateStatus(data.stop_reason.startsWith('finished') ? 'ready' : 'error', data.stop_reason);
 				}
 			};
 			if (response.headers.get("Content-Type") === "text/event-stream") {
@@ -448,7 +511,6 @@
 			} else {
 				callback(await response.json());
 			}
-
 		} catch (error) {
 			console.error('Error while submitting prompt:', error);
 			updateStatus('error', error.message);
@@ -459,8 +521,8 @@
 	}
 
 	// 事件绑定
-	embedBtn.onclick = () => handleTask('v1/watermark/embed', watermark, generatedText);
-	extractBtn.onclick = () => handleTask('v1/watermark/extract', generatedText, watermark);
+	embedBtn.onclick = () => handleTask('v1/watermark/embed', watermark.value, generatedText);
+	extractBtn.onclick = () => handleTask('v1/watermark/extract', generatedText.innerText, watermark);
 
 	stopBtn.onclick = () => {
 		if (generating) {
@@ -471,6 +533,7 @@
 	// 初始化检查
 	fetch(endpoint+"v1/watermark").then(r => r.json()).then(json => {
 		updateStatus('ready', '准备就绪, '+json.model+'为您服务');
+		max_length = json.context;
 	}).catch(err => {
 		updateStatus('error', '无法连接到模型网关');
 	})

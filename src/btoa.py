@@ -20,8 +20,11 @@ except:
 
 progress_start = 0
 
-def progress(current: int, total: int, task_name: str):
+def progress(current: int, total: int, task_name: str, force_done: bool = False):
     global progress_start
+    if progress_start == 0 and force_done:
+        return
+
     if current == 0:
         progress_start = time.time()
 
@@ -34,27 +37,26 @@ def progress(current: int, total: int, task_name: str):
     # 使用 \r 覆盖行首内容
     print(f"\r{task_name} {progress} | {deltatime:.1f}s", end="", flush=True)
 
-    if current >= total:
+    if current >= total or force_done:
+        progress_start = 0
         print(" - Done!")
 
 
 class Base6400:
-    def __init__(self, model_path: str, n_ctx: int = 4096, logits_all: bool = False, **kwargs):
+    def __init__(self, model_path: str, n_ctx: int = 4096, use_gpu: bool = False, **kwargs):
         # TODO 事实上我们需要一种硬件无关的确定浮点算法
         self.model = Llama(
             model_path=model_path,
             n_ctx=n_ctx,
             verbose=False,
-            n_gpu_layers=0,
-            logits_all=logits_all,
-            flash_attn_type=0, # 禁用flash attn
+            n_gpu_layers=-1 if use_gpu else 0,
+            flash_attn_type=1 if use_gpu else 0,
             **kwargs
         )
 
-        # 在需要时开启，仅先分配内存
-        self.model._logits_all = False
-
         self.eos_token_id = self.model.token_eos()
+        self.st_before = self.model.tokenize("<|im_start|>system\n".encode("utf-8"), special=True)
+        self.st_after = self.model.tokenize("<|im_end|>\n".encode("utf-8"), special=True)
         self.before = self.model.tokenize("<|im_start|>user\n".encode("utf-8"), special=True)
         self.after = self.model.tokenize("<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n".encode("utf-8"), special=True)
 
@@ -68,13 +70,16 @@ class Base6400:
             crlf_tokens.append(tokens[0])
         self.forbid_tokens = np.array(crlf_tokens)
         self.ban_crlf = False
+        self.system_prompt = ""
 
         self.abort = False
 
     def apply_chat_template(self, prompt: str) -> List[int]:
+        if self.system_prompt:
+            return [*self.st_before, *self.model.tokenize(self.system_prompt.encode("utf-8")), *self.st_after, *self.before, *self.model.tokenize(prompt.encode("utf-8")), *self.after]
         return [*self.before, *self.model.tokenize(prompt.encode("utf-8")), *self.after]
 
-    def sample(self, logits: List[float], min_p: float) -> Tuple[List[int], List[float]]:
+    def sample(self, logits: List[float], min_p: float, temperature: float = 1.0) -> Tuple[List[int], List[float]]:
         """
         自适应采样(Min-P)
         """
@@ -82,8 +87,8 @@ class Base6400:
         if self.ban_crlf:
             logits[self.forbid_tokens] = 0 # or -float("inf") ?
 
-        #scale = 1 << 16
-        #logits = np.round(logits * scale) / scale
+        if temperature != 1.0:
+            logits /= temperature
 
         # softmax
         probs = np.exp(logits - np.max(logits))
@@ -98,24 +103,7 @@ class Base6400:
         threshold = max_prob * min_p
         valid_count = np.sum(sorted_probs >= threshold)
 
-        return sorted_indices[:valid_count], probs
-
-    def consistent_filter(self, candidates: List[int], probs: List[float], prev_ch: bytes) -> Tuple[List[int], List[float]]:
-        model = self.model
-        usable_indices = []
-        usable_probs = []
-
-        for token in candidates:
-            ch = model.detokenize([token])
-
-            # 不是特殊token，不是被禁用的token
-            if len(ch) and len(model.tokenize(ch)) == 1:
-                # 防止被merges规则合并
-                if model.tokenize(prev_ch + ch)[-1] == token:
-                    usable_indices.append(int(token))
-                    usable_probs.append(probs[token])
-
-        return usable_indices, usable_probs
+        return sorted_indices[:valid_count], sorted_probs[:valid_count]
 
     def encode(self, prompt: str, bits: List[int], min_p: float, max_length: int = 9999, dont_stop: PRNG = None) -> Dict[str, any]:
         model = self.model
@@ -124,6 +112,8 @@ class Base6400:
         model.reset()
         model.eval(prompt_tokens)
 
+        # 困惑度计算
+        sum_log_probs = 0.0
         token_generated = 0
         max_generated = min(max_length, model.n_ctx() - len(prompt_tokens) - 1)
 
@@ -134,49 +124,84 @@ class Base6400:
         rc = Encoder(bits)
         prev_progress = 0
         prev_token = b""
+        prev_candidates = []
 
         task_name = "编码"
         progress(0, len(bits), task_name)
 
-        while not rc.is_finished() and token_generated < max_generated:
+        stop_reason = 'finished'
+
+        while not rc.is_finished():
+            if token_generated == max_generated:
+                stop_reason = 'length'
+                break
+
             if self.abort:
                 self.abort = False
+                stop_reason = 'abort'
                 break
 
             logits = model._scores[0, :]
             candidates, probs = self.sample(logits, min_p)
 
-            selected_token = candidates[0]
-            if selected_token == self.eos_token_id:
-                break
+            if len(candidates) > 1:
+                norm_probs = probs / np.sum(probs)
+                selected_index = rc.encode_token(norm_probs)
+                selected_token = candidates[selected_index]
 
-            usable_indices, usable_probs = self.consistent_filter(candidates, probs, prev_token)
-            if len(usable_indices) > 1:
-                # 归一化可用词概率
-                p_sum = sum(usable_probs)
-                norm_probs = [p / p_sum for p in usable_probs]
-
-                rel_idx = rc.encode_token(norm_probs)
-                selected_token = usable_indices[rel_idx]
+                # 获取该 token 在模型当前分布下的预测概率
+                selected_prob = probs[selected_index]
 
                 progress(rc.progress(), len(bits), task_name)
             else:
-                for token in candidates:
-                    selected_token = token
-                    ch = model.detokenize([selected_token])
-                    if model.tokenize(prev_token + ch)[-1] == selected_token:
-                        break
-                    print("\nWarning: uncommon postfix!")
+                selected_index = 0
+                selected_token = candidates[0]
+                selected_prob = probs[0]
+
+            if selected_token == self.eos_token_id:
+                stop_reason = 'eog'
+                break
 
             model.eval([selected_token])
+            ch = model.detokenize([selected_token])
             token_generated += 1
-            prev_token = model.detokenize([selected_token])
             task_name = (f"编码 ({token_generated} tokens)")
+
+            # PPL = exp(-1/N * sum(log(P_i)))
+            sum_log_probs += math.log(max(selected_prob, 1e-12))
+            ppl = math.exp(-sum_log_probs / token_generated)
+
+            check_token = model.tokenize(prev_token + ch)
+            check_token = check_token[1] if len(check_token) > 1 else -1
+            found_merges_token = check_token != selected_token
+            if found_merges_token:
+                a = prev_token.decode('utf-8', 'replace')
+                b = ch.decode('utf-8', 'ignore')
+                # 不打印，但仍然提示生成了Merges token
+                if a and b:
+                    print(f"\n[!] Selected Merges Token #{selected_token} ({a} + {b}).")
+                    if check_token in prev_candidates:
+                        print(f"[!] and WILL fail ({model.detokenize([check_token]).decode('utf-8', 'replace')} was in prev candidates)")
+                        stop_reason = 'merges'
+                        break
+
+            prev_candidates = candidates
+            prev_token = ch
+
             yield {
-                'token': prev_token,
+                'token': ch,
                 'progress': rc.progress(),
-                'total': token_generated
+                'total': token_generated,
+                'merges': found_merges_token,
+                'ppl': ppl,
+
+                'candidates': candidates,
+                'probs': probs,
+                'selected_index': selected_index,
             }
+
+        progress(rc.progress(), len(bits), task_name, True)
+        yield { 'stop_reason': stop_reason }
 
 
     def decode(self, prompt: str, input: str, min_p: float) -> Tuple[List[int], int]:
@@ -184,7 +209,8 @@ class Base6400:
         文本解码（数据提取）
         """
         model = self.model
-        input_tokens = model.tokenize(input.encode("utf-8"))
+        input_bytes = input.encode("utf-8")
+        input_tokens = model.tokenize(input_bytes)
         prompt_tokens = self.apply_chat_template(prompt)
 
         model.reset()
@@ -196,7 +222,9 @@ class Base6400:
         task_name = "解码"
         progress(0, len(input_tokens), task_name)
 
-        for i in range(len(input_tokens)):
+        i = 0
+        # 不用range因为input_tokens会更改
+        while i < len(input_tokens):
             if self.abort:
                 self.abort = False
                 break
@@ -206,60 +234,47 @@ class Base6400:
 
             selected_token = input_tokens[i]
 
-            usable_indices, usable_probs = self.consistent_filter(candidates, probs, prev_token)
-            if len(usable_indices) > 1:
-                p_sum = sum(usable_probs)
-                norm_probs = [p / p_sum for p in usable_probs]
+            if len(candidates) > 1:
+                candidates = list(candidates)
+                norm_probs = probs / np.sum(probs)
 
-                selected_index = usable_indices.index(selected_token)
+                try:
+                    selected_index = candidates.index(selected_token)
+                except ValueError as err:
+                    print(f"\nError at #{i}", end="")
+
+                    start = len(model.detokenize(input_tokens[:i]))
+                    end = len(model.detokenize(input_tokens[:i+1]))
+                    token_length = end - start
+
+                    matched = False
+                    for j in range(token_length-1):
+                        tokens = model.tokenize(input_bytes[start:start+j+1])
+                        if len(tokens) == 1 and tokens[0] in candidates:
+                            if matched:
+                                raise err
+                            matched = True
+
+                            rest_tokens = model.tokenize(input_bytes[start+j+1:start+token_length])
+                            print(f" - Unmerges: {selected_token} ({input_bytes[start:start+token_length].decode('utf-8', 'replace')}) -> {tokens + rest_tokens} ({input_bytes[start:start+j+1].decode('utf-8', 'replace')} + {input_bytes[start+j+1:start+token_length].decode('utf-8', 'replace')})")
+
+                            selected_token = tokens[0]
+                            selected_index = candidates.index(selected_token)
+
+                            input_tokens = input_tokens[:i] + tokens + rest_tokens + input_tokens[i+1:]
+                            break
+
+                    if not matched:
+                        print(" - No Match [Early Stop]")
+                        break
+
                 rc.decode_token(selected_index, norm_probs)
                 task_name = f"解码 ({rc.current_bits()} bits)"
 
             model.eval([selected_token])
             prev_token = model.detokenize([selected_token])
-            progress(i + 1, len(input_tokens), task_name)
+            i += 1
+            progress(i, len(input_tokens), task_name)
 
-        return rc.finish(), len(input_tokens)
-
-    def decode_batch(self, prompt: str, input_str: str, min_p: float) -> Tuple[List[int], int]:
-        """
-        批量化解码（并行加速版）
-        利用大模型的 Prefill 阶段特性，一次性获取所有 Token 的 Logits 矩阵，
-        暂时无法使用
-        """
-        model = self.model
-        input_tokens = model.tokenize(input_str.encode("utf-8"), add_bos=False)
-        prompt_tokens = self.apply_chat_template(prompt)
-
-        # Prefill
-        self.model._logits_all = True
-        model.reset()
-        model.eval(prompt_tokens + input_tokens)
-        self.model._logits_all = False
-
-        start_idx = len(prompt_tokens) - 1
-
-        rc = Decoder()
-        prev_token = b""
-
-        for i in range(len(input_tokens)):
-            if self.abort:
-                self.abort = False
-                break
-
-            logits = model._scores[start_idx + i, :]
-            candidates, probs = self.sample(logits, min_p)
-
-            selected_token = input_tokens[i]
-
-            usable_indices, usable_probs = self.consistent_filter(candidates, probs, prev_token)
-            if len(usable_indices) > 1:
-                p_sum = sum(usable_probs)
-                norm_probs = [p / p_sum for p in usable_probs]
-
-                selected_index = usable_indices.index(selected_token)
-                rc.decode_token(selected_index, norm_probs)
-
-            prev_token = model.detokenize([selected_token])
-
+        progress(i, len(input_tokens), task_name, True)
         return rc.finish(), len(input_tokens)

@@ -6,7 +6,7 @@ def rescale(probs, scale):
     freqs[0] += (scale - sum(freqs))
     return freqs
 
-PROB_SCALE = 65536
+PROB_SCALE = 1 << 16
 PRECISION = 32
 TOP = (1 << PRECISION) - 1
 HALF = 1 << (PRECISION - 1)

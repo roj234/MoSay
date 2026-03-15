@@ -6,12 +6,15 @@ import math
 from unishox2 import str_compress, str_decompress
 from btoa import Base6400
 from crypto import PRNG
+from visual import colorize_token
 
 def server_generate(params, mode, request_handler):
 	prng = PRNG.get_instance(params["password"], params["prompt"])
 	min_p = params.get("min_p", 0.05)
 	nonce_bytes = params.get("iv_size", 2 if params["password"] else 1)
 	model.ban_crlf = params.get("ban_crlf", False)
+	model.system_prompt = params.get("system_prompt", "")
+	show_extra_data = params.get("debug", False)
 
 	if mode == "embed":
 		compressed_data = str_compress(params["input"])
@@ -27,13 +30,23 @@ def server_generate(params, mode, request_handler):
 
 		try:
 			tokens = bytearray()
+			encode_count = 0
+
 			for data in model.encode(params["prompt"], encrypted_data, min_p, max_len, till_eos):
+				if 'stop_reason' in data:
+					break
 				tokens_generated = data['total']
 				encode_count = data['progress']
 				json_data = {
+					'bits': data['progress'],
 					'completion_tokens': data['total'],
-					'progress': data['progress'] / len(encrypted_data)
+					'progress': data['progress'] / len(encrypted_data),
+					'ppl': data['ppl']
 				}
+
+				# Object of type bool is not JSON serializable ??
+				if 'merges' in data:
+					json_data['merges'] = bool(data['merges'])
 
 				tokens += data['token']
 				try:
@@ -42,12 +55,24 @@ def server_generate(params, mode, request_handler):
 				except:
 					continue
 
+				if show_extra_data:
+					candidates = data['candidates']
+					probs = data['probs']
+					selected_index = data['selected_index']
+
+					json_data['color'] = colorize_token(probs, selected_index, mode='perplexity')
+					if len(candidates) > 1:
+						json_data['candidates'] = {
+							model.model.detokenize([token]).decode("utf-8", "replace"):
+								float(probs[i]) for i, token in enumerate(candidates)
+						}
+
 				message = f"data: {json.dumps(json_data, ensure_ascii=False)}\n\n"
 				request_handler.wfile.write(message.encode('utf-8'))
 				request_handler.wfile.flush()
 
 			json_data = {
-				'stop_reason': ("done" if encode_count == len(encrypted_data) else "length" if max_len == tokens_generated else "eos") + f" {encode_count}/{len(encrypted_data)}"
+				'stop_reason': data['stop_reason'] + f" {encode_count}/{len(encrypted_data)}"
 			}
 			message = f"data: {json.dumps(json_data, ensure_ascii=False)}\n\n"
 
@@ -63,7 +88,7 @@ def server_generate(params, mode, request_handler):
 		return {
 			"text": str_decompress(compressed_data),
 			"completion_tokens": tokens,
-			"stop_reason": "done"
+			"stop_reason": "finished"
 		}
 
 if __name__ == "__main__":
@@ -109,14 +134,16 @@ if __name__ == "__main__":
 
 		text = bytearray()
 		for data in model.encode(passpharse, encrypted_data, min_p):
+			if 'stop_reason' in data:
+				break
+
 			text += data['token']
 			encode_count = data['progress']
 			generated_count = data['total']
+			ppl = data['ppl']
 
 		result = text.decode("utf-8")
-		print(f"encoded text ({encode_count/generated_count:.2f} BPT):\n{result}")
-		if encode_count < len(encrypted_data):
-			print("failed to encode all data (eos)")
+		print(f"encoded text ({data['stop_reason']}, {encode_count/generated_count:.2f} BPT, PPL={ppl:.4f}):\n{result}")
 	else:
 		result = data
 
