@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<title>模说 ModelSay</title>
+	<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+	<style>
+		:root {
+			--bg-color: #0d1117;
+			--card-bg: rgba(22, 27, 34, 0.8);
+			--accent-primary: #58a6ff;
+			--accent-secondary: #7ee787;
+			--accent-error: #ff7b72;
+			--text-main: #c9d1d9;
+			--text-dim: #8b949e;
+			--input-bg: rgba(1, 4, 9, 0.6);
+			--border-color: rgba(240, 246, 252, 0.1);
+		}
+
+		* {
+			margin: 0;
+			padding: 0;
+			box-sizing: border-box;
+			font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+		}
+
+		body {
+			background-color: var(--bg-color);
+			background-image:
+					radial-gradient(circle at 20% 20%, rgba(88, 166, 255, 0.05) 0%, transparent 40%),
+					radial-gradient(circle at 80% 80%, rgba(126, 231, 135, 0.05) 0%, transparent 40%);
+			color: var(--text-main);
+			min-height: 100vh;
+			line-height: 1.6;
+			padding: 20px;
+		}
+
+		.container {
+			max-width: 900px;
+			margin: 0 auto;
+		}
+
+		header {
+			text-align: center;
+			margin-bottom: 40px;
+		}
+
+		h1 {
+			font-size: 2.5rem;
+			font-weight: 800;
+			background: linear-gradient(120deg, var(--accent-primary), var(--accent-secondary));
+			-webkit-background-clip: text;
+			-webkit-text-fill-color: transparent;
+			letter-spacing: -1px;
+		}
+
+		.subtitle {
+			color: var(--text-dim);
+			margin-top: 10px;
+			font-size: 1rem;
+		}
+
+		.card {
+			background: var(--card-bg);
+			backdrop-filter: blur(12px);
+			border: 1px solid var(--border-color);
+			border-radius: 20px;
+			padding: 30px;
+			margin-bottom: 24px;
+			box-shadow: 0 10px 40px rgba(0, 0, 0, 0.4);
+		}
+
+		.card-header {
+			display: flex;
+			align-items: center;
+			margin-bottom: 25px;
+			font-size: 1.2rem;
+			font-weight: 600;
+			color: var(--accent-primary);
+		}
+
+		.card-header i {
+			margin-right: 12px;
+		}
+
+		.grid-layout {
+			display: grid;
+			grid-template-columns: 1fr 1fr;
+			gap: 20px;
+		}
+
+		.input-group {
+			margin-bottom: 20px;
+			display: flex;
+			flex-direction: column;
+		}
+
+		.full-width {
+			grid-column: span 2;
+		}
+
+		label {
+			margin-bottom: 8px;
+			font-size: 0.9rem;
+			font-weight: 600;
+			color: var(--text-main);
+		}
+
+		textarea, input, select {
+			width: 100%;
+			padding: 12px 16px;
+			border-radius: 12px;
+			border: 1px solid var(--border-color);
+			background: var(--input-bg);
+			color: #fff;
+			font-size: 0.95rem;
+			transition: all 0.2s ease;
+		}
+
+		textarea:focus, input:focus, select:focus {
+			border-color: var(--accent-primary);
+			outline: none;
+			box-shadow: 0 0 0 3px rgba(88, 166, 255, 0.2);
+		}
+
+		textarea {
+			height: 120px;
+			resize: vertical;
+		}
+
+		.checkbox-group {
+			flex-direction: row;
+			align-items: center;
+			gap: 10px;
+			cursor: pointer;
+			padding: 10px 0;
+		}
+
+		.checkbox-group input {
+			width: 18px;
+			height: 18px;
+			cursor: pointer;
+		}
+
+		.btn-container {
+			display: grid;
+			grid-template-columns: 1fr 1fr 1fr;
+			gap: 12px;
+			margin-top: 10px;
+		}
+
+		button {
+			padding: 14px;
+			border: none;
+			border-radius: 12px;
+			font-size: 1rem;
+			font-weight: 600;
+			cursor: pointer;
+			transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			gap: 8px;
+		}
+
+		.btn-primary { background: var(--accent-primary); color: #000; }
+		.btn-secondary { background: var(--accent-secondary); color: #000; }
+		.btn-stop { background: #30363d; color: var(--accent-error); }
+
+		button:hover:not(:disabled) {
+			transform: translateY(-2px);
+			filter: brightness(1.1);
+		}
+
+		button:active:not(:disabled) { transform: translateY(0); }
+		button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+		.output-area {
+			position: relative;
+		}
+
+		#generatedText {
+			min-height: 200px;
+			font-family: 'Fira Code', monospace;
+			font-size: 0.9rem;
+			background: #010409;
+		}
+
+		.copy-btn {
+			position: absolute;
+			top: 10px;
+			right: 10px;
+			padding: 8px;
+			border-radius: 8px;
+			background: rgba(255, 255, 255, 0.1);
+			font-size: 0.8rem;
+			color: var(--text-dim);
+		}
+
+		.status-bar {
+			margin-top: 20px;
+			padding: 12px 16px;
+			background: rgba(0, 0, 0, 0.2);
+			border-radius: 12px;
+			display: flex;
+			align-items: center;
+			font-size: 0.85rem;
+		}
+
+		.status-dot {
+			width: 8px;
+			height: 8px;
+			border-radius: 50%;
+			margin-right: 10px;
+			background: #484f58;
+		}
+
+		.status-dot.active { background: var(--accent-secondary); box-shadow: 0 0 8px var(--accent-secondary); }
+		.status-dot.busy { background: #e3b341; animation: blink 1s infinite; }
+		.status-dot.error { background: var(--accent-error); }
+
+		@keyframes blink { 50% { opacity: 0.3; } }
+
+		.token-info {
+			margin-left: auto;
+			color: var(--text-dim);
+		}
+
+		footer {
+			text-align: center;
+			color: var(--text-dim);
+			font-size: 0.8rem;
+		}
+
+		@media (max-width: 600px) {
+			.grid-layout { grid-template-columns: 1fr; }
+			.btn-container { grid-template-columns: 1fr; }
+			.full-width { grid-column: span 1; }
+		}
+	</style>
+</head>
+<body>
+
+<div class="container">
+	<header>
+		<h1><i class="fas fa-microchip"></i> 模说</h1>
+		<p class="subtitle"><i>What does the model say?</i></p>
+	</header>
+
+	<div class="card">
+		<div class="card-header"><i class="fas fa-sliders-h"></i> 核心配置</div>
+
+		<div class="input-group">
+			<label for="prompt">提示词 (Prompt)</label>
+			<textarea id="prompt" placeholder="在此输入给模型的指令...">写一个一两千字的故事，不要换行。</textarea>
+		</div>
+
+		<div class="grid-layout">
+			<div class="input-group full-width">
+				<label for="watermark">载荷 (Watermark)</label>
+				<textarea id="watermark" placeholder="输入要嵌入的内容...">各种什么曰，本质上只是一种换表的Base64，安全性和隐蔽性接近于0</textarea>
+			</div>
+
+			<div class="input-group">
+				<label for="password">密码 (Password)</label>
+				<input type="password" id="password" placeholder="可选加密密钥" />
+			</div>
+
+			<div class="input-group">
+				<label for="min_p">信息密度 (Min-P)</label>
+				<select id="min_p">
+					<option value="0.2">0.2000 (~ 1 Bits Per Token)</option>
+					<option value="0.05">0.0500 (~ 2 Bits Per Token)</option>
+					<option value="0.01" selected>0.0100 (~ 3 Bits Per Token)</option>
+					<option value="0.0001">0.0001 (~ 4 Bits Per Token)</option>
+				</select>
+			</div>
+
+			<div class="input-group">
+				<label for="maxLength">最大生成长度 (Max Tokens)</label>
+				<input type="number" id="maxLength" value="1024" />
+			</div>
+
+			<div class="input-group">
+				<label>不生成完整回复 (Early Stop)</label>
+				<div class="checkbox-group">
+					<input type="checkbox" id="earlyStop" checked />
+					<label for="earlyStop">在嵌入完载荷后直接停止</label>
+				</div>
+			</div>
+		</div>
+
+		<div class="btn-container">
+			<button id="embedBtn" class="btn-primary"><i class="fas fa-lock"></i> 嵌入</button>
+			<button id="extractBtn" class="btn-secondary"><i class="fas fa-fingerprint"></i> 提取</button>
+			<button id="stopBtn" class="btn-stop"><i class="fas fa-hand-paper"></i> 停止</button>
+		</div>
+	</div>
+
+	<div class="card">
+		<div class="card-header"><i class="fas fa-terminal"></i> 生成结果</div>
+		<div class="output-area">
+			<textarea id="generatedText" placeholder="生成结果将显示在这里...
+注意：使用提取功能时，请在该文本框中粘贴内容"></textarea>
+			<button class="copy-btn" onclick="copyResult()"><i class="fas fa-copy"></i> <span id="copyText">复制</span></button>
+		</div>
+
+		<div class="status-bar">
+			<div id="statusDot" class="status-dot budy"></div>
+			<span id="statusText">加载中</span>
+			<div class="token-info">Processed: <span id="tokenCount">0</span> tokens</div>
+		</div>
+	</div>
+
+	<footer>
+		<p>&copy; 2025-2026 模说技术实验室</p>
+	</footer>
+</div>
+
+<script>
+	/**
+	 * SSE parsing and streaming
+	 * @param {Response} response
+	 * @param {function(OpenAI.ChatCompletionChunk | OpenAI.ChatCompletionResponse): void} onToken
+	 * @return {Promise<void>}
+	 */
+	async function readSSEStream(response, onToken) {
+		const reader = response.body.getReader();
+
+		const decoder = new TextDecoder();
+		let buf = '';
+
+		try {
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				buf += decoder.decode(value, { stream: true });
+
+				const lines = buf.split("\n");
+				buf = lines.pop() || '';
+				for (const line of lines) {
+					if (line.startsWith('data: ')) {
+						const data = line.slice(6);
+						if (data === '[DONE]') return;
+
+						const json = JSON.parse(data);
+						let error = json.error?.message;
+						try {
+							onToken(json);
+						} catch (e) {
+							if (!error)
+								error = e;
+						}
+
+						if (error) throw error;
+					}
+				}
+			}
+		} finally {
+			await reader.cancel();
+		}
+	}
+
+	const $ = id => document.getElementById(id);
+	const embedBtn = $('embedBtn');
+	const extractBtn = $('extractBtn');
+	const stopBtn = $('stopBtn');
+
+	const prompt = $('prompt');
+	const watermark = $('watermark');
+	const password = $('password');
+
+	const maxLength = $('maxLength');
+	const min_p = $('min_p');
+	const earlyStop = $('earlyStop');
+
+	const generatedText = $('generatedText');
+	const statusDot = $('statusDot');
+	const statusText = $('statusText');
+	const tokenCount = $('tokenCount');
+	const copyText = $('copyText');
+	const endpoint = "/api/";
+
+	let generating = false;
+
+	function updateStatus(type, msg) {
+		statusDot.className = 'status-dot ' + (type === 'running' ? 'busy' : (type === 'ready' ? 'active' : 'error'));
+		statusText.textContent = msg;
+	}
+
+	function toggleControls(isBusy) {
+		generating = isBusy;
+		embedBtn.disabled = isBusy;
+		extractBtn.disabled = isBusy;
+	}
+
+	async function copyResult() {
+		await navigator.clipboard.writeText(generatedText.value);
+		copyText.textContent = "已复制";
+		setTimeout(() => {
+			copyText.textContent = "复制";
+		}, 1000);
+	}
+
+	async function handleTask(api, inputField, outputField) {
+		if (generating) return;
+
+		updateStatus('running', '正在生成中');
+		toggleControls(true);
+		tokenCount.textContent = '0';
+		outputField.value = '';
+		outputField.disabled = true;
+
+		try {
+			const response = await fetch(endpoint + api, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					prompt: prompt.value,
+					input: inputField.value,
+					password: password.value,
+					max_length: maxLength.valueAsNumber,
+					min_p: min_p.valueAsNumber,
+					early_stop: earlyStop.checked,
+					//ban_crlf: false,
+					//iv_size: 1
+				})
+			});
+
+			if (!response.ok) throw new Error('网络请求异常');
+
+			const callback = data => {
+				if (data.text) {
+					outputField.value += data.text;
+					outputField.scrollTop = outputField.scrollHeight;
+				}
+				if (data.completion_tokens) {
+					tokenCount.textContent = data.completion_tokens;
+				}
+
+				if (data.stop_reason) {
+					updateStatus(data.stop_reason.startsWith('done') ? 'ready' : 'error', data.stop_reason);
+				}
+			};
+			if (response.headers.get("Content-Type") === "text/event-stream") {
+				await readSSEStream(response, callback);
+			} else {
+				callback(await response.json());
+			}
+
+		} catch (error) {
+			console.error('Error while submitting prompt:', error);
+			updateStatus('error', error.message);
+		} finally {
+			toggleControls(false);
+			outputField.disabled = false;
+		}
+	}
+
+	const evtSource = new EventSource('/events');
+	evtSource.onmessage = (e) => console.log(e.data);
+
+	// 事件绑定
+	embedBtn.onclick = () => handleTask('v1/watermark/embed', watermark, generatedText);
+	extractBtn.onclick = () => handleTask('v1/watermark/extract', generatedText, watermark);
+
+	stopBtn.onclick = () => {
+		if (generating) {
+			fetch(endpoint + "v1/watermark/abort", { method: "POST" });
+		}
+	};
+
+	// 初始化检查
+	fetch(endpoint+"v1/watermark").then(r => r.json()).then(json => {
+		updateStatus('ready', '准备就绪, '+json.model+'为您服务');
+	}).catch(err => {
+		updateStatus('error', '无法连接到模型网关');
+	})
+</script>
+</body>
+</html>
