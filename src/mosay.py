@@ -75,7 +75,7 @@ if __name__ == "__main__":
 	parser.add_argument("--min_p", type=float, default=0.05)
 	parser.add_argument("--data", type=str, default="There are some secrets in this text.")
 	parser.add_argument("--host", type=str, default="localhost")
-	parser.add_argument("--port", type=int, default=8188)
+	parser.add_argument("--port", type=int, default=8088)
 	parser.add_argument("--ctx", type=int, default=2048)
 
 	args = parser.parse_args()

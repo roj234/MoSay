@@ -5,7 +5,7 @@
 ---
 
 <div align=center>
-<img src="" alt="项目Logo" />
+<img src="docs/logo.jpg" alt="项目Logo" width="300px" />
 </div>
 <div align=center>
 <h3>MoSay 模说</h3>

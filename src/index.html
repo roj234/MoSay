@@ -458,9 +458,6 @@
 		}
 	}
 
-	const evtSource = new EventSource('/events');
-	evtSource.onmessage = (e) => console.log(e.data);
-
 	// 事件绑定
 	embedBtn.onclick = () => handleTask('v1/watermark/embed', watermark, generatedText);
 	extractBtn.onclick = () => handleTask('v1/watermark/extract', generatedText, watermark);
