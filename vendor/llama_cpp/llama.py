@@ -1,4 +1,3 @@
-from __future__ import annotations
 
 import os
 import sys
@@ -31,19 +30,8 @@ from pathlib import Path
 
 
 from .llama_types import *
-from .llama_grammar import LlamaGrammar
-from .llama_cache import (
-    BaseLlamaCache,
-    LlamaCache,      # type: ignore
-    LlamaDiskCache,  # type: ignore
-    LlamaRAMCache,   # type: ignore
-    LlamaTrieCache,  # type: ignore
-)
 from .llama_tokenizer import BaseLlamaTokenizer, LlamaTokenizer
 import llama_cpp.llama_cpp as llama_cpp
-import llama_cpp.llama_chat_format as llama_chat_format
-
-from llama_cpp.llama_speculative import LlamaDraftModel
 
 import numpy as np
 import numpy.typing as npt
@@ -118,9 +106,6 @@ class Llama:
         numa: Union[bool, int] = False,
         # Chat Format Params
         chat_format: Optional[str] = None,
-        chat_handler: Optional[llama_chat_format.LlamaChatCompletionHandler] = None,
-        # Speculative Decoding
-        draft_model: Optional[LlamaDraftModel] = None,
         # Tokenizer Override
         tokenizer: Optional[BaseLlamaTokenizer] = None,
         # KV cache quantization
@@ -382,7 +367,7 @@ class Llama:
         )
         self.context_params.yarn_orig_ctx = yarn_orig_ctx if yarn_orig_ctx != 0 else 0
 
-        self._logits_all = logits_all if draft_model is None else True
+        self._logits_all = logits_all
 
         self.context_params.embeddings = embeddings
         self.context_params.offload_kqv = offload_kqv
@@ -510,14 +495,6 @@ class Llama:
         if self.verbose:
             print(llama_cpp.llama_print_system_info().decode("utf-8"), file=sys.stderr)
 
-        self.chat_format = chat_format
-        self.chat_handler = chat_handler
-        self._chat_handlers: Dict[
-            str, llama_chat_format.LlamaChatCompletionHandler
-        ] = {}
-
-        self.draft_model = draft_model
-
         self._n_vocab = self.n_vocab()
         self._n_ctx = self.n_ctx()
 
@@ -528,7 +505,7 @@ class Llama:
 
         self.n_tokens = 0
         self.input_ids: npt.NDArray[np.intc] = np.ndarray((n_ctx,), dtype=np.intc)
-        self.scores: npt.NDArray[np.single] = np.ndarray((n_ctx if self._logits_all else 1, self._n_vocab), dtype=np.single)
+        self.scores: npt.NDArray[np.single] = np.ndarray((n_ctx if self._logits_all else 0, self._n_vocab), dtype=np.single)
 
 
         self._mirostat_mu = ctypes.c_float(
@@ -556,75 +533,6 @@ class Llama:
         )
 
         self._sampling_ctx: Optional[LlamaSamplingContext] = None
-
-        # Unfortunately the llama.cpp API does not return metadata arrays, so we can't get template names from tokenizer.chat_templates
-        template_choices = dict(
-            (name[10:], template)
-            for name, template in self.metadata.items()
-            if name.startswith("tokenizer.chat_template.")
-        )
-
-        if "tokenizer.chat_template" in self.metadata:
-            template_choices["chat_template.default"] = self.metadata[
-                "tokenizer.chat_template"
-            ]
-
-        if self.verbose and template_choices:
-            print(
-                f"Available chat formats from metadata: {', '.join(template_choices.keys())}",
-                file=sys.stderr,
-            )
-
-        # Iterate through all the chat templates found in the model's metadata
-        for name, template in template_choices.items():
-            try:
-                # Attempt to parse and register the template as a valid chat handler.
-                # We wrap this in a try-block because some models (like LLaVA) contain
-                # non-standard Jinja2 tags (e.g., {% generation %}) that cause the
-                # standard parser to crash.
-                self._chat_handlers[name] = llama_chat_format.Jinja2ChatFormatter(
-                    template=template,
-                    eos_token=eos_token,
-                    bos_token=bos_token,
-                    stop_token_ids=[eos_token_id],
-                ).to_chat_handler()
-            except Exception as e:
-                # If parsing fails (e.g., TemplateSyntaxError), log a warning but do not crash.
-                # This ensures the model still loads even if one metadata template is broken.
-                if self.verbose:
-                    print(f"Warning: Failed to parse chat template '{name}': {e}", file=sys.stderr)
-                pass
-
-        if (
-            self.chat_format is None
-            and self.chat_handler is None
-            and "chat_template.default" in template_choices
-        ):
-            chat_format = llama_chat_format.guess_chat_format_from_gguf_metadata(
-                self.metadata
-            )
-
-            if chat_format is not None:
-                self.chat_format = chat_format
-                if self.verbose:
-                    print(f"Guessed chat format: {chat_format}", file=sys.stderr)
-            else:
-                if self.verbose:
-                    print(
-                        f"Using gguf chat template: {template_choices['chat_template.default']}",
-                        file=sys.stderr,
-                    )
-                    print(f"Using chat eos_token: {eos_token}", file=sys.stderr)
-                    print(f"Using chat bos_token: {bos_token}", file=sys.stderr)
-
-                self.chat_format = "chat_template.default"
-
-        if self.chat_format is None and self.chat_handler is None:
-            self.chat_format = "llama-2"
-            if self.verbose:
-                print(
-                    f"Using fallback chat format: {self.chat_format}", file=sys.stderr
-                )
 
     @property
     def ctx(self) -> llama_cpp.llama_context_p:
@@ -694,22 +602,6 @@ class Llama:
             tokens, prev_tokens=prev_tokens, special=special
         )
 
-    def set_cache(self, cache: Optional[BaseLlamaCache]):
-        """Set the cache.
-
-        Args:
-            cache: The cache to set.
-        """
-        self.cache = cache
-
-    def set_seed(self, seed: int):
-        """Set the random seed.
-
-        Args:
-            seed: The random seed.
-        """
-        self._seed = seed
-
     def reset(self):
         """Reset the model state."""
         self.n_tokens = 0
@@ -761,8 +653,7 @@ class Llama:
                 logits_view = np.ctypeslib.as_array(logits_ptr, shape=(rows * cols,))
                 self.scores[n_past : n_past + n_batch_tokens, :].reshape(-1)[:] = logits_view
             else:
-                logits_view = np.ctypeslib.as_array(logits_ptr, shape=(self._n_vocab,))
-                self.scores[0, :] = logits_view
+                self.scores = np.ctypeslib.as_array(logits_ptr, shape=(1, self._n_vocab,))
 
             # Update n_tokens
             current_pos += n_batch_tokens
@@ -779,340 +670,6 @@ class Llama:
             lb.bias = bias
             bias_list.append(lb)
         return bias_list
-
-    def sample(
-        self,
-        # Core
-        top_k: int = 40,        # <= 0 to use vocab size
-        top_p: float = 0.95,    # 1.0 = disabled
-        min_p: float = 0.05,    # 0.0 = disabled
-        typical_p: float = 1.0, # typical_p, 1.0 = disabled
-        temp: float = 0.80,     # <= 0.0 to sample greedily, 0.0 to not output probabilities
-        # Dynamic Temp
-        dynatemp_range: float = 0.0,    # 0.0 = disabled
-        dynatemp_exponent: float = 1.0, # controls how entropy maps to temperature in dynamic temperature sampler
-        # Common
-        top_n_sigma: float = -1.00,   # -1.0 = disabled
-        min_keep: int = 0,            # 0 = disabled, otherwise samplers should return at least min_keep tokens
-        # Penalties
-        penalty_last_n: int = 64,     # last n tokens to penalize (0 = disable penalty, -1 = context size)
-        repeat_penalty: float = 1.0,  # 1.0 = disabled
-        frequency_penalty: float = 0.0,    # 0.0 = disabled
-        present_penalty: float = 0.0, # 0.0 = disabled
-        # Mirostat
-        mirostat_mode: int = 0,       # 0 = disabled, 1 = mirostat, 2 = mirostat 2.0
-        mirostat_eta: float = 0.1,    # learning rate
-        mirostat_tau: float = 5.0,    # target entropy
-        # XTC
-        xtc_probability: float = 0.0, # 0.0 = disabled
-        xtc_threshold: float = 0.1,   # > 0.5 disables XTC
-        # DRY
-        dry_multiplier: float = 0.0,  # 0.0 = disabled;      DRY repetition penalty for tokens extending repetition:
-        dry_base: float = 1.75,       # 0.0 = disabled;      multiplier * base ^ (length of sequence before token - allowed length)
-        dry_allowed_length: int = 2,  # tokens extending repetitions beyond this receive penalty
-        dry_penalty_last_n:int = -1,  # how many tokens to scan for repetitions (0 = disable penalty, -1 = context size)
-        dry_seq_breakers: list[str] = ["\n", ":", "\"", "*"], # default sequence breakers for DRY
-        # Adaptive
-        adaptive_target : float = -1.0, # select tokens near this probability (valid range 0.0 to 1.0; negative = disabled)
-        adaptive_decay : float = 0.9,   # EMA decay for adaptation; history ≈ 1/(1-decay) tokens (0.0 - 0.99)
-        # Config
-        ignore_eos: bool = False,
-        # Extra
-        logit_bias: Optional[Dict[int, float]] = None,  # logit biases to apply
-        logits_processor: Optional[LogitsProcessorList] = None,
-        grammar: Optional[LlamaGrammar] = None, # optional BNF-like grammar to constrain sampling
-        grammar_lazy: bool = False,
-        idx: Optional[int] = None,
-    ):
-        """Sample a token from the model.
-        Returns:
-            The sampled token.
-        """
-        assert self.n_tokens > 0
-
-        s_ctx = self._sampling_ctx
-        is_temp_ctx = False
-
-        if s_ctx is None:
-            is_temp_ctx = True
-            params = LlamaSamplingParams(
-                # Core
-                top_k=top_k,
-                top_p=top_p,
-                min_p=min_p,
-                typical_p=typical_p,
-                temp=temp,
-                top_n_sigma=top_n_sigma,
-                min_keep=min_keep,
-
-                # Dynamic Temp
-                dynatemp_range=dynatemp_range,
-                dynatemp_exponent=dynatemp_exponent,
-
-                # Penalties
-                penalty_last_n=penalty_last_n if penalty_last_n != 0 else self.last_n_tokens_size,
-                penalty_repeat=repeat_penalty,
-                penalty_freq=frequency_penalty,
-                penalty_present=present_penalty,
-
-                # Mirostat
-                mirostat=mirostat_mode,
-                mirostat_tau=mirostat_tau,
-                mirostat_eta=mirostat_eta,
-
-                # XTC
-                xtc_probability=xtc_probability,
-                xtc_threshold=xtc_threshold,
-
-                # DRY
-                dry_multiplier=dry_multiplier,
-                dry_base=dry_base,
-                dry_allowed_length=dry_allowed_length,
-                dry_penalty_last_n=dry_penalty_last_n,
-                dry_sequence_breakers=dry_seq_breakers,
-
-                # Adaptive
-                adaptive_target=adaptive_target,
-                adaptive_decay=adaptive_decay,
-
-                # Misc
-                ignore_eos=ignore_eos,
-                logit_bias=self._convert_logit_bias(logit_bias),
-                grammar=grammar.grammar if grammar else "",
-                grammar_lazy=grammar_lazy,
-            )
-
-            # LogitsProcessor Adapter
-            if logits_processor:
-                def adapter(token_data_array: llama_cpp.llama_token_data_array):
-                    if self._logits_all:
-                        current_scores = self._scores[self.n_tokens - 1, :]
-                    else:
-                        current_scores = self._scores[0, :]
-                    new_scores = logits_processor(self._input_ids, current_scores)
-                    size = token_data_array.size
-                    data_ptr = token_data_array.data
-                    for i in range(size):
-                        tid = data_ptr[i].id
-                        if tid < len(new_scores):
-                            data_ptr[i].logit = new_scores[tid]
-
-                params.custom_samplers.append(CustomSampler(adapter))
-                # When logits_processor is used, CommonSamplerType.CUSTOM is automatically injected into the samplers.
-                if CommonSamplerType.CUSTOM not in params.samplers:
-                    params.samplers.insert(3, CommonSamplerType.CUSTOM)
-
-            s_ctx = LlamaSamplingContext(params, self._model)
-
-        ridx = idx - self.n_tokens if idx is not None else -1
-        assert s_ctx is not None
-
-        try:
-            token = s_ctx.sample(self._ctx, ridx)
-        finally:
-            if is_temp_ctx:
-                s_ctx.close()
-
-        return token
-
-    def generate(
-        self,
-        tokens: Sequence[int],
-        top_k: int = 40,
-        top_p: float = 0.95,
-        min_p: float = 0.05,
-        typical_p: float = 1.0,
-        temp: float = 0.80,
-        dynatemp_range: float = 0.0,
-        dynatemp_exponent: float = 1.0,
-        top_n_sigma: float = -1.00,
-        min_keep: int = 0,
-        penalty_last_n: int = 64,
-        repeat_penalty: float = 1.0,
-        frequency_penalty: float = 0.0,
-        present_penalty: float = 0.0,
-        reset: bool = True,
-        mirostat_mode: int = 0,
-        mirostat_tau: float = 5.0,
-        mirostat_eta: float = 0.1,
-        xtc_threshold: float = 0.1,
-        xtc_probability: float = 0.0,
-        dry_multiplier: float = 0.0,
-        dry_base: float = 1.75,
-        dry_allowed_length: int = 2,
-        dry_penalty_last_n:int = -1,
-        dry_seq_breakers: list[str] = ["\n", ":", "\"", "*"],
-        adaptive_target : float = -1.0,
-        adaptive_decay : float = 0.9,
-        use_infill: bool = False,
-        ignore_eos: bool = False,
-        logit_bias: Optional[Dict[int, float]] = None,
-        logits_processor: Optional[LogitsProcessorList] = None,
-        stopping_criteria: Optional[StoppingCriteriaList] = None,
-        grammar: Optional[LlamaGrammar] = None,
-        grammar_lazy :bool = False,
-    ) -> Generator[int, Optional[Sequence[int]], None]:
-        """Create a generator of tokens from a prompt.
-
-        Examples:
-            >>> llama = Llama("models/ggml-7b.bin")
-            >>> tokens = llama.tokenize(b"Hello, world!")
-            >>> for token in llama.generate(tokens, top_k=40, top_p=0.95, temp=1.0, repeat_penalty=1.0):
-            ...     print(llama.detokenize([token]))
-
-        Args:
-            tokens: The prompt tokens.
-            top_k: The top-k sampling parameter.
-            top_p: The top-p sampling parameter.
-            temp: The temperature parameter.
-            repeat_penalty: The repeat penalty parameter.
-            reset: Whether to reset the model state.
-
-        Yields:
-            The generated tokens.
-        """
-        # Reset mirostat sampling
-        params = LlamaSamplingParams(
-            # Core Sampling
-            top_k=top_k,
-            top_p=top_p,
-            min_p=min_p,
-            typical_p=typical_p,
-            temp=temp,
-            top_n_sigma=top_n_sigma,
-            min_keep=min_keep,
-
-            # Dynamic Temperature
-            dynatemp_range=dynatemp_range,
-            dynatemp_exponent=dynatemp_exponent,
-
-            # Penalties
-            penalty_last_n=penalty_last_n,
-            penalty_repeat=repeat_penalty,
-            penalty_freq=frequency_penalty,
-            penalty_present=present_penalty,
-
-            # Mirostat
-            mirostat=mirostat_mode,
-            mirostat_tau=mirostat_tau,
-            mirostat_eta=mirostat_eta,
-
-            # XTC
-            xtc_probability=xtc_probability,
-            xtc_threshold=xtc_threshold,
-
-            # DRY (Don't Repeat Yourself)
-            dry_multiplier=dry_multiplier,
-            dry_base=dry_base,
-            dry_allowed_length=dry_allowed_length,
-            dry_penalty_last_n=dry_penalty_last_n,
-            dry_sequence_breakers=dry_seq_breakers,
-
-            # Adaptive P
-            adaptive_target=adaptive_target,
-            adaptive_decay=adaptive_decay,
-
-            # Misc
-            ignore_eos=ignore_eos,
-            logit_bias=self._convert_logit_bias(logit_bias),
-            grammar=grammar._grammar if grammar else "",
-            grammar_lazy=grammar_lazy,
-        )
-
-        if logits_processor:
-            def adapter(token_data_array: llama_cpp.llama_token_data_array):
-                if self._logits_all:
-                    current_scores = self._scores[self.n_tokens - 1, :]
-                else:
-                    current_scores = self._scores[0, :]
-                new_scores = logits_processor(self._input_ids, current_scores)
-
-                size = token_data_array.size
-                data_ptr = token_data_array.data
-                for i in range(size):
-                    tid = data_ptr[i].id
-                    if tid < len(new_scores):
-                        data_ptr[i].logit = new_scores[tid]
-
-            custom_sampler = CustomSampler(adapter)
-            params.custom_samplers.append(custom_sampler)
-
-            if CommonSamplerType.CUSTOM not in params.samplers:
-                params.samplers.insert(3, CommonSamplerType.CUSTOM)
-
-        if getattr(self, "_sampling_ctx", None) is not None:
-            self._sampling_ctx.close()
-            self._sampling_ctx = None
-
-        self._sampling_ctx = LlamaSamplingContext(params, self._model)
-
-        # Check for kv cache prefix match
-        if reset and self.n_tokens > 0:
-            longest_prefix = self.longest_token_prefix(self._input_ids, tokens[:-1])
-            if longest_prefix > 0:
-                reset = False
-                tokens = tokens[longest_prefix:]
-                self.n_tokens = longest_prefix
-                if self.verbose:
-                    print(
-                        f"Llama.generate: {longest_prefix} prefix-match hit, "
-                        f"remaining {len(tokens)} prompt tokens to eval",
-                        file=sys.stderr,
-                    )
-
-        # Reset the model state
-        if reset:
-            self.reset()
-
-        sample_idx = self.n_tokens + len(tokens) - 1
-        tokens = list(tokens)
-
-        # Eval and sample
-        while True:
-            self.eval(tokens)
-            while sample_idx < self.n_tokens:
-                token = self._sampling_ctx.sample(self._ctx, idx=-1)
-                self._sampling_ctx.accept(token, False if grammar is None else True)
-
-                sample_idx += 1
-                if stopping_criteria is not None:
-                    if self._logits_all:
-                        logits_idx = sample_idx - self.n_tokens
-                        check_stopping = True
-                    else:
-                        if sample_idx == self.n_tokens:
-                            logits_idx = 0
-                            check_stopping = True
-                        else:
-                            check_stopping = False
-
-                    if check_stopping and stopping_criteria(
-                        self._input_ids[: sample_idx],
-                        self._scores[logits_idx, :]
-                    ):
-                        return
-                tokens_or_none = yield token
-                tokens.clear()
-                tokens.append(token)
-
-                if tokens_or_none is not None:
-                    tokens.extend(tokens_or_none)
-
-                if sample_idx < self.n_tokens and token != self._input_ids[sample_idx]:
-                    self.n_tokens = sample_idx
-                    self._ctx.memory_seq_rm(0, self.n_tokens, -1)
-                    break
-
-            if self.draft_model is not None:
-                self.input_ids[self.n_tokens : self.n_tokens + len(tokens)] = tokens
-                draft_tokens = self.draft_model(
-                    self.input_ids[: self.n_tokens + len(tokens)]
-                )
-                tokens.extend(
-                    draft_tokens.astype(int)[
-                        : self._n_ctx - self.n_tokens - len(tokens)
-                    ]
-                )
 
     def n_ctx(self) -> int:
         """Return the context window size."""
@@ -1211,115 +768,3 @@ class Llama:
 
     def __del__(self) -> None:
         self.close()
-
-    @staticmethod
-    def logits_to_logprobs(
-        logits: Union[npt.NDArray[np.single], List], axis: int = -1
-    ) -> npt.NDArray[np.single]:
-        # https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.log_softmax.html
-        logits_maxs: np.ndarray = np.amax(logits, axis=axis, keepdims=True)
-        if logits_maxs.ndim > 0:
-            logits_maxs[~np.isfinite(logits_maxs)] = 0
-        elif not np.isfinite(logits_maxs):
-            logits_maxs = 0
-        subtract_maxs = np.subtract(logits, logits_maxs, dtype=np.single)
-        exp = np.exp(subtract_maxs)
-        # Suppress warnings about log of zero
-        with np.errstate(divide="ignore"):
-            summed = np.sum(exp, axis=axis, keepdims=True)
-            out = np.log(summed)
-        return subtract_maxs - out
-
-    @staticmethod
-    def longest_token_prefix(
-        current_ids: Union[Sequence[int], npt.NDArray[np.intc]],
-        new_tokens: Union[Sequence[int], npt.NDArray[np.intc]]
-    ) -> int:
-        """
-        Calculates the length of the longest common prefix between two token sequences.
-
-        This implementation uses NumPy for vectorized comparison (SIMD), which offers
-        significant performance improvements (up to 2x~100x+ speedup) over standard Python
-        loops for long contexts (e.g., RAG or chat history).
-
-        Args:
-            current_ids: The existing token sequence (e.g., KV cache).
-            new_tokens: The new input token sequence.
-
-        Returns:
-            int: The number of matching tokens from the start.
-        """
-        # Fast exit for empty sequences to avoid unnecessary processing
-        if len(current_ids) == 0 or len(new_tokens) == 0:
-            return 0
-
-        # Determine the comparison range (limited by the shorter sequence)
-        min_len = min(len(current_ids), len(new_tokens))
-
-        # Probe inspection: Use Python to quickly compare the first token
-        # If the tokens are different from the beginning, return immediately to avoid any NumPy overhead.
-        if current_ids[0] != new_tokens[0]:
-            return 0
-
-        # Accelerating SIMD for Large Data Volumes
-        # Only transform necessary slices, avoid processing irrelevant data
-        # Use asarray to ensure zero-copy (if the input is already an array)
-        current_ids_array = np.asarray(current_ids[:min_len], dtype=np.intc)
-        new_tokens_array = np.asarray(new_tokens[:min_len], dtype=np.intc)
-
-        # Perform vectorized element-wise comparison (SIMD instruction set usage)
-        # Creates a boolean array where True indicates a match (e.g., [True, True, False, ...])
-        matches = (current_ids_array == new_tokens_array)
-
-        # Find the index of the first mismatch efficiently
-        # np.argmin returns the index of the minimum value. Since False (0) < True (1),
-        # this locates the first False value (mismatch).
-        idx = np.argmin(matches)
-
-        # Handle the "Full Match" edge case
-        # This means that the match between the two arrays will still result in True in the end.
-        if matches[idx]:
-            return int(min_len)
-
-        # Otherwise, idx is the position of the first mismatch, which equals the prefix length.
-        return int(idx)
-
-
-LogitsProcessor = Callable[
-    [npt.NDArray[np.intc], npt.NDArray[np.single]], npt.NDArray[np.single]
-]
-
-
-class LogitsProcessorList(List[LogitsProcessor]):
-    def __call__(
-        self, input_ids: npt.NDArray[np.intc], scores: npt.NDArray[np.single]
-    ) -> npt.NDArray[np.single]:
-        for processor in self:
-            scores = processor(input_ids, scores)
-        return scores
-
-
-StoppingCriteria = Callable[[npt.NDArray[np.intc], npt.NDArray[np.single]], bool]
-
-
-class StoppingCriteriaList(List[StoppingCriteria]):
-    def __call__(
-        self, input_ids: npt.NDArray[np.intc], logits: npt.NDArray[np.single]
-    ) -> bool:
-        return any([stopping_criteria(input_ids, logits) for stopping_criteria in self])
-
-
-class MinTokensLogitsProcessor(LogitsProcessor):
-    def __init__(self, min_tokens: int, token_eos: int):
-        self.min_tokens = min_tokens
-        self.token_eos = token_eos
-        self.prompt_tokens = None
-
-    def __call__(
-        self, input_ids: npt.NDArray[np.intc], scores: npt.NDArray[np.single]
-    ) -> npt.NDArray[np.single]:
-        if self.prompt_tokens is None:
-            self.prompt_tokens = len(input_ids)
-        if len(input_ids) - self.prompt_tokens < self.min_tokens:
-            scores[self.token_eos] = -np.inf
-        return scores

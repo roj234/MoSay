@@ -79,33 +79,32 @@ class Base6400:
             return [*self.st_before, *self.model.tokenize(self.system_prompt.encode("utf-8")), *self.st_after, *self.before, *self.model.tokenize(prompt.encode("utf-8")), *self.after]
         return [*self.before, *self.model.tokenize(prompt.encode("utf-8")), *self.after]
 
-    def sample(self, logits: List[float], min_p: float, temperature: float = 1.0) -> Tuple[List[int], List[float]]:
+    def sample(self, logits: np.ndarray[np.float32], min_p: float, temperature: float = 1.0) -> Tuple[np.ndarray[np.int32], np.ndarray[np.float32], float]:
         """
         自适应采样(Min-P)
         """
 
         if self.ban_crlf:
-            logits[self.forbid_tokens] = 0 # or -float("inf") ?
+            logits[self.forbid_tokens] = -1e9
 
         if temperature != 1.0:
             logits /= temperature
 
         # softmax
         probs = np.exp(logits - np.max(logits))
-        probs /= np.sum(probs)
+        probs_sum = np.sum(probs)
 
-        # 排序
-        sorted_indices = np.argsort(probs)[::-1]
-        sorted_probs = probs[sorted_indices]
+        # 先用mask做Min_P，由于给的直接是exp后的值，最大值几乎就是1
+        mask = probs >= min_p
+        valid_indices = np.where(mask)[0]
+        valid_probs = probs[mask]
 
-        # min_p
-        max_prob = sorted_probs[0]
-        threshold = max_prob * min_p
-        valid_count = np.sum(sorted_probs >= threshold)
+        # 再排序，这让这个方法快了900%，剩下的100%是减少了np.max和除法
+        sorted_order = np.argsort(valid_probs)[::-1]
 
-        return sorted_indices[:valid_count], sorted_probs[:valid_count]
+        return valid_indices[sorted_order], valid_probs[sorted_order], probs_sum
 
-    def encode(self, prompt: str, bits: List[int], min_p: float, max_length: int = 9999, dont_stop: PRNG = None) -> Dict[str, any]:
+    def encode(self, prompt: str, bits: List[int], min_p: float, max_length: int = 9999, padding_generator: PRNG = None) -> Dict[str, any]:
         model = self.model
         prompt_tokens = self.apply_chat_template(prompt)
 
@@ -118,8 +117,8 @@ class Base6400:
         max_generated = min(max_length, model.n_ctx() - len(prompt_tokens) - 1)
 
         # 暂时不知道怎么处理Encoder结束，就随机放一些bits好了，应该不会有超过8bpt的情况吧，那也太概率了
-        if dont_stop:
-            bits += bytes_to_bitarray(dont_stop._get_bytes(max_generated))
+        if padding_generator:
+            bits += bytes_to_bitarray(padding_generator._get_bytes(max_generated))
 
         rc = Encoder(bits)
         prev_progress = 0
@@ -142,14 +141,15 @@ class Base6400:
                 break
 
             logits = model._scores[0, :]
-            candidates, probs = self.sample(logits, min_p)
+            candidates, probs, probs_sum = self.sample(logits, min_p)
+            # 重整化的概率分布（以使和接近PROB_SCALE）
+            norm_probs = probs / sum(probs)
 
             if len(candidates) > 1:
-                norm_probs = probs / np.sum(probs)
                 selected_index = rc.encode_token(norm_probs)
                 selected_token = candidates[selected_index]
 
-                # 获取该 token 在模型当前分布下的预测概率
+                # 获取该 token 的原始预测概率用于计算PPL
                 selected_prob = probs[selected_index]
 
                 progress(rc.progress(), len(bits), task_name)
@@ -168,20 +168,20 @@ class Base6400:
             task_name = (f"编码 ({token_generated} tokens)")
 
             # PPL = exp(-1/N * sum(log(P_i)))
-            sum_log_probs += math.log(max(selected_prob, 1e-12))
+            sum_log_probs += math.log(max(selected_prob / probs_sum, 1e-12))
             ppl = math.exp(-sum_log_probs / token_generated)
 
             check_token = model.tokenize(prev_token + ch)
-            check_token = check_token[1] if len(check_token) > 1 else -1
-            found_merges_token = check_token != selected_token
+            last_token = check_token[-1] if len(check_token) > 1 else -1
+            found_merges_token = prev_token and last_token != selected_token
             if found_merges_token:
                 a = prev_token.decode('utf-8', 'replace')
                 b = ch.decode('utf-8', 'ignore')
                 # 不打印，但仍然提示生成了Merges token
                 if a and b:
-                    print(f"\n[!] Selected Merges Token #{selected_token} ({a} + {b}).")
-                    if check_token in prev_candidates:
-                        print(f"[!] and WILL fail ({model.detokenize([check_token]).decode('utf-8', 'replace')} was in prev candidates)")
+                    print(f"\n[!] Selected Merges #{last_token if last_token >= 0 else check_token[0]} = ({a} + {b}).")
+                    if check_token[0] in prev_candidates:
+                        print(f"[!] and WILL fail ({model.detokenize([check_token[0]]).decode('utf-8', 'replace')} was in prev candidates)")
                         stop_reason = 'merges'
                         break
 
@@ -196,7 +196,7 @@ class Base6400:
                 'ppl': ppl,
 
                 'candidates': candidates,
-                'probs': probs,
+                'probs': norm_probs,
                 'selected_index': selected_index,
             }
 
@@ -230,43 +230,42 @@ class Base6400:
                 break
 
             logits = model._scores[0, :]
-            candidates, probs = self.sample(logits, min_p)
+            candidates, probs, _ = self.sample(logits, min_p)
 
             selected_token = input_tokens[i]
+            candidates = list(candidates)
+
+            try:
+                selected_index = candidates.index(selected_token)
+            except ValueError as err:
+                print(f"\n[!] Misalign at #{i}", end="")
+
+                start = len(model.detokenize(input_tokens[:i]))
+                end = len(model.detokenize(input_tokens[:i+1]))
+                token_length = end - start
+                remain_length = len(input_bytes) - start
+
+                matched = False
+                for j in range(remain_length-1):
+                    tokens = model.tokenize(input_bytes[start:start+j+1])
+                    if len(tokens) == 1 and tokens[0] in candidates:
+                        matched = True
+
+                        rest_tokens = model.tokenize(input_bytes[start+j+1:])
+                        print(f" - Fixed: {selected_token} ({input_bytes[start:start+token_length].decode('utf-8', 'replace')}) -> {tokens + rest_tokens[:1]} ({input_bytes[start:start+j+1].decode('utf-8', 'replace')} + {model.detokenize(rest_tokens[:1]).decode('utf-8', 'replace')})")
+
+                        selected_token = tokens[0]
+                        selected_index = candidates.index(selected_token)
+
+                        input_tokens = input_tokens[:i] + tokens + rest_tokens
+                        break
+
+                if not matched:
+                    print(" - No matches found")
+                    break
 
             if len(candidates) > 1:
-                candidates = list(candidates)
-                norm_probs = probs / np.sum(probs)
-
-                try:
-                    selected_index = candidates.index(selected_token)
-                except ValueError as err:
-                    print(f"\nError at #{i}", end="")
-
-                    start = len(model.detokenize(input_tokens[:i]))
-                    end = len(model.detokenize(input_tokens[:i+1]))
-                    token_length = end - start
-
-                    matched = False
-                    for j in range(token_length-1):
-                        tokens = model.tokenize(input_bytes[start:start+j+1])
-                        if len(tokens) == 1 and tokens[0] in candidates:
-                            if matched:
-                                raise err
-                            matched = True
-
-                            rest_tokens = model.tokenize(input_bytes[start+j+1:start+token_length])
-                            print(f" - Unmerges: {selected_token} ({input_bytes[start:start+token_length].decode('utf-8', 'replace')}) -> {tokens + rest_tokens} ({input_bytes[start:start+j+1].decode('utf-8', 'replace')} + {input_bytes[start+j+1:start+token_length].decode('utf-8', 'replace')})")
-
-                            selected_token = tokens[0]
-                            selected_index = candidates.index(selected_token)
-
-                            input_tokens = input_tokens[:i] + tokens + rest_tokens + input_tokens[i+1:]
-                            break
-
-                    if not matched:
-                        print(" - No Match [Early Stop]")
-                        break
+                norm_probs = probs / sum(probs)
 
                 rc.decode_token(selected_index, norm_probs)
                 task_name = f"解码 ({rc.current_bits()} bits)"

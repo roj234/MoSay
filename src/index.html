@@ -500,10 +500,11 @@ PPL: Perplexity; 困惑度，越低(最小为1)表示模型对生成的文本'�
 
 				if (data.stop_reason) {
 					data.stop_reason += `; ${(bits / tokens).toFixed(3)} BPT`;
-					if (has_merges) {
+					let ok = data.stop_reason.startsWith('finished');
+					if (has_merges && ok) {
 						data.stop_reason += " <b style='color: red'>警告：选择了Merges Token，请测试能否成功提取</b>";
 					}
-					updateStatus(data.stop_reason.startsWith('finished') ? 'ready' : 'error', data.stop_reason);
+					updateStatus(ok ? 'ready' : 'error', data.stop_reason);
 				}
 			};
 			if (response.headers.get("Content-Type") === "text/event-stream") {

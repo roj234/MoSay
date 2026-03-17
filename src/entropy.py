@@ -1,12 +1,8 @@
 
 def rescale(probs, scale):
-    # 是的，会有零，我们不能将它们设置为1，否则会导致LLM选择大量低概率token
-    freqs = [int(p * scale) for p in probs]
-    # 确保总和严格等于 scale, 这必须加在第一项上（它概率最高）
-    freqs[0] += (scale - sum(freqs))
-    return freqs
+    return [int(p * scale) for p in probs]
 
-PROB_SCALE = 1 << 16
+PROB_SCALE = 10000000
 PRECISION = 32
 TOP = (1 << PRECISION) - 1
 HALF = 1 << (PRECISION - 1)
@@ -35,11 +31,12 @@ class ArithmeticEncoder:
 
     def encode_token(self, probs: list[float]):
         freqs = rescale(probs, PROB_SCALE)
+        freq_sum = sum(freqs)
 
         range_ = self.high - self.low + 1
         offset = self.value - self.low
         # 计算目标值落在哪一个子区间
-        target = ((offset + 1) * PROB_SCALE - 1) // range_
+        target = ((offset + 1) * freq_sum - 1) // range_
 
         freq_prefix = 0
         for selected_index, freq_selected in enumerate(freqs):
@@ -48,8 +45,8 @@ class ArithmeticEncoder:
             freq_prefix += freq_selected
 
         # 更新区间边界，注意，这里超过了32bit的精度
-        self.high = self.low + (range_ * (freq_prefix + freq_selected)) // PROB_SCALE - 1
-        self.low = self.low + (range_ * freq_prefix) // PROB_SCALE
+        self.high = self.low + (range_ * (freq_prefix + freq_selected)) // freq_sum - 1
+        self.low = self.low + (range_ * freq_prefix) // freq_sum
 
         # normalization
         while True:
@@ -96,13 +93,14 @@ class ArithmeticDecoder:
 
     def decode_token(self, selected_idx: int, probs: list[float]):
         freqs = rescale(probs, PROB_SCALE)
+        freq_sum = sum(freqs)
 
         range_ = self.high - self.low + 1
         freq_prefix = sum(freqs[:selected_idx])
         freq_selected = freqs[selected_idx]
 
-        self.high = self.low + (range_ * (freq_prefix + freq_selected)) // PROB_SCALE - 1
-        self.low = self.low + (range_ * freq_prefix) // PROB_SCALE
+        self.high = self.low + (range_ * (freq_prefix + freq_selected)) // freq_sum - 1
+        self.low = self.low + (range_ * freq_prefix) // freq_sum
 
         while True:
             if self.high < HALF:
