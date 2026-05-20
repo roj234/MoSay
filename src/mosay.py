@@ -21,7 +21,6 @@ def server_generate(params, mode, request_handler):
 		encrypted_data = prng.mask_bits(compressed_data, nonce_bytes)
 
 		max_len = params.get("max_length", 9999)
-		data_filler = None if params.get("early_stop", True) else PRNG.get_random()
 
 		request_handler.send_response(200)
 		request_handler.send_header('Content-Type', 'text/event-stream')
@@ -32,7 +31,7 @@ def server_generate(params, mode, request_handler):
 			tokens = bytearray()
 			encode_count = 0
 
-			for data in model.encode(params["prompt"], encrypted_data, min_p, max_len, data_filler):
+			for data in model.encode(params["prompt"], encrypted_data, min_p, max_len, not params.get("early_stop", True)):
 				if 'stop_reason' in data:
 					break
 				tokens_generated = data['total']

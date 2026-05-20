@@ -37,7 +37,7 @@ def progress(current: int, total: int, task_name: str, force_done: bool = False)
     # 使用 \r 覆盖行首内容
     print(f"\r{task_name} {progress} | {deltatime:.1f}s", end="", flush=True)
 
-    if current >= total or force_done:
+    if force_done:# or current >= total:
         progress_start = 0
         print(" - Done!")
 
@@ -104,7 +104,7 @@ class Base6400:
 
         return valid_indices[sorted_order], valid_probs[sorted_order], probs_sum
 
-    def encode(self, prompt: str, bits: List[int], min_p: float, max_length: int = 9999, padding_generator: PRNG = None) -> Dict[str, any]:
+    def encode(self, prompt: str, bits: List[int], min_p: float, max_length: int = 9999, generate_forever: bool = False) -> Dict[str, any]:
         model = self.model
         prompt_tokens = self.apply_chat_template(prompt)
 
@@ -116,21 +116,18 @@ class Base6400:
         token_generated = 0
         max_generated = min(max_length, model.n_ctx() - len(prompt_tokens) - 1)
 
-        # 暂时不知道怎么处理Encoder结束，就随机放一些bits好了，应该不会有超过8bpt的情况吧，那也太概率了
-        if padding_generator:
-            bits += bytes_to_bitarray(padding_generator._get_bytes(max_generated))
-
-        rc = Encoder(bits)
+        bits_length = len(bits)
+        rc = Encoder(bits, PRNG.get_random())
         prev_progress = 0
         prev_token = b""
         prev_candidates = []
 
         task_name = "编码"
-        progress(0, len(bits), task_name)
+        progress(0, bits_length, task_name)
 
         stop_reason = 'finished'
 
-        while not rc.is_finished():
+        while not rc.is_finished() or generate_forever:
             if token_generated == max_generated:
                 stop_reason = 'length'
                 break
@@ -152,7 +149,7 @@ class Base6400:
                 # 获取该 token 的原始预测概率用于计算PPL
                 selected_prob = probs[selected_index]
 
-                progress(rc.progress(), len(bits), task_name)
+                progress(rc.progress(), bits_length, task_name)
             else:
                 selected_index = 0
                 selected_token = candidates[0]
@@ -200,7 +197,7 @@ class Base6400:
                 'selected_index': selected_index,
             }
 
-        progress(rc.progress(), len(bits), task_name, True)
+        progress(rc.progress(), bits_length, task_name, True)
         yield { 'stop_reason': stop_reason }
 
 

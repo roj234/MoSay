@@ -1,4 +1,6 @@
 
+from crypto import PRNG
+
 def rescale(probs, scale):
     return [int(p * scale) for p in probs]
 
@@ -10,22 +12,30 @@ ONE_FOURTH = 1 << (PRECISION - 2)
 THREE_FOURTH = HALF + ONE_FOURTH
 
 class ArithmeticEncoder:
-    def __init__(self, bit_data: list[int]):
-        self.bits = bit_data + [1] # padding
+    def __init__(self, bit_data: list[int], prng: PRNG):
+        self.bits = bit_data# + [1] # padding
         self.ptr = 0
+        self.prng = prng
 
         self.low = 0
         self.high = TOP
         self.value = 0
 
+        # 模拟Decoder
+        self.emitted = 0
+        self.pending = 0
+
         for _ in range(PRECISION):
             self.value = (self.value << 1) | self._read_bit()
 
     def progress(self) -> int:
-        return min(self.ptr - PRECISION, len(self.bits) - 1)
+        return self.emitted
+
+    def is_finished(self) -> bool:
+        return self.emitted >= len(self.bits)
 
     def _read_bit(self):
-        b = self.bits[self.ptr] if self.ptr < len(self.bits) else 0
+        b = self.bits[self.ptr] if self.ptr < len(self.bits) else (self.prng.next_int() & 1)
         self.ptr += 1
         return b
 
@@ -51,13 +61,18 @@ class ArithmeticEncoder:
         # normalization
         while True:
             if self.high < HALF:
+                self.emitted += 1 + self.pending
+                self.pending = 0
                 pass # 都在下半区
             elif self.low >= HALF:
+                self.emitted += 1 + self.pending
+                self.pending = 0
                 # 都在上半区
                 self.low -= HALF
                 self.high -= HALF
                 self.value -= HALF
             elif self.low >= ONE_FOURTH and self.high < THREE_FOURTH:
+                self.pending += 1
                 # 跨越中点，防止下溢（Underflow）
                 self.low -= ONE_FOURTH
                 self.high -= ONE_FOURTH
@@ -70,9 +85,6 @@ class ArithmeticEncoder:
             self.value = (self.value << 1) | self._read_bit()
 
         return selected_index
-
-    def is_finished(self):
-        return self.ptr >= len(self.bits) and self.value == HALF
 
 class ArithmeticDecoder:
     def __init__(self):
@@ -134,7 +146,7 @@ if __name__ == "__main__":
     secret_text = "Top Secret Data"
     secret_data = secret_text.encode('utf-8')
 
-    encoder = ArithmeticEncoder(bytes_to_bitarray(secret_data))
+    encoder = ArithmeticEncoder(bytes_to_bitarray(secret_data), PRNG.get_random())
     history_dists = []
     choices = []
     while not encoder.is_finished():

@@ -308,7 +308,7 @@ PPL: Perplexity; 困惑度，越低(最小为1)表示模型对生成的文本'�
 			<div class="input-group">
 				<label>不生成完整回复 (Early Stop)</label>
 				<div class="checkbox-group">
-					<input type="checkbox" id="earlyStop" checked />
+					<input type="checkbox" id="earlyStop" />
 					<label for="earlyStop">在嵌入完载荷后直接停止</label>
 				</div>
 			</div>
@@ -495,7 +495,10 @@ PPL: Perplexity; 困惑度，越低(最小为1)表示模型对生成的文本'�
 				}
 				if (data.ppl) ppl.textContent = data.ppl.toFixed(4);
 				if (data.merges) has_merges = true;
-				if (data.completion_tokens) tokenCount.textContent = tokens = data.completion_tokens;
+				if (data.completion_tokens) {
+					tokens = data.completion_tokens;
+					tokenCount.textContent = tokens + (data.progress ? "("+(data.progress*100).toFixed(2)+"%)" : "");
+				}
 				if (data.bits) bits = data.bits;
 
 				if (data.stop_reason) {
